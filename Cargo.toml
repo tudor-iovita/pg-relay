@@ -1,0 +1,17 @@
+[package]
+name = "pg-relay"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.65"
+description = "Lightweight PostgreSQL read/write proxy and failover router"
+license = "MIT"
+
+[dependencies]
+anyhow = "1.0"
+serde = { version = "1.0", features = ["derive"] }
+thiserror = "1.0"
+tokio = { version = "1.21", features = ["full"] }
+tokio-postgres = "0.7"
+toml = "0.5"
+tracing = "0.1"
+tracing-subscriber = "0.3"
