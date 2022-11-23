@@ -38,3 +38,15 @@ impl Config {
         Ok(cfg)
     }
 }
+
+impl Config {
+    pub fn validate(&self) -> Result<()> {
+        if self.primary.addr.trim().is_empty() {
+            bail!("primary address cannot be empty");
+        }
+        if self.health_check_interval_ms == 0 {
+            bail!("health_check_interval_ms must be > 0");
+        }
+        Ok(())
+    }
+}
