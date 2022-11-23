@@ -1,0 +1,17 @@
+write_listen = "127.0.0.1:5432"
+read_listen = "127.0.0.1:5433"
+max_lag_ms = 500
+health_check_interval_ms = 1000
+health_check_dsn = "postgres://postgres:postgres@localhost/postgres"
+
+[primary]
+name = "pg-primary"
+addr = "127.0.0.1:15432"
+
+[[replicas]]
+name = "pg-replica-1"
+addr = "127.0.0.1:15433"
+
+[[replicas]]
+name = "pg-replica-2"
+addr = "127.0.0.1:15434"
