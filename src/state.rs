@@ -76,3 +76,38 @@ impl ClusterState {
         Some(healthy[idx])
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_config() -> Config {
+        Config {
+            write_listen: "127.0.0.1:5432".to_string(),
+            read_listen: "127.0.0.1:5433".to_string(),
+            primary: NodeConfig { name: "primary".into(), addr: "127.0.0.1:15432".into() },
+            replicas: vec![
+                NodeConfig { name: "rep-1".into(), addr: "127.0.0.1:15433".into() },
+                NodeConfig { name: "rep-2".into(), addr: "127.0.0.1:15434".into() },
+            ],
+            max_lag_ms: 500,
+            health_check_interval_ms: 1000,
+            health_check_dsn: "postgres://postgres@localhost/postgres".into(),
+        }
+    }
+
+    #[test]
+    fn round_robin_skips_lagging_and_down_replicas() {
+        let mut state = ClusterState::from_config(&test_config());
+        state.replicas[0].status = NodeStatus::Lagging;
+        assert_eq!(state.next_read_target().unwrap().name, "rep-2");
+    }
+
+    #[test]
+    fn falls_back_to_primary_when_all_replicas_unhealthy() {
+        let mut state = ClusterState::from_config(&test_config());
+        state.replicas[0].status = NodeStatus::Down;
+        state.replicas[1].status = NodeStatus::Lagging;
+        assert_eq!(state.next_read_target().unwrap().name, "primary");
+    }
+}
