@@ -46,6 +46,8 @@ async fn handle_client(
     role: RouteRole,
     state: SharedClusterState,
 ) -> Result<()> {
+    let _ = client.set_nodelay(true);
+
     let target = {
         let guard = state.read().await;
         match role {
@@ -65,6 +67,7 @@ async fn handle_client(
     let mut upstream = TcpStream::connect(&target.addr)
         .await
         .with_context(|| format!("failed to connect to {} ({})", target.name, target.addr))?;
+    let _ = upstream.set_nodelay(true);
 
     debug!(?peer, ?role, backend = %target.name, "proxying session");
     let (up, down) = copy_bidirectional(&mut client, &mut upstream).await?;
