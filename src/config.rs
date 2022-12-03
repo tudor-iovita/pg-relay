@@ -2,6 +2,7 @@ use std::fs;
 use std::path::Path;
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
+use crate::balancer::BalanceStrategy;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Config {
@@ -9,6 +10,8 @@ pub struct Config {
     pub write_listen: String,
     #[serde(default = "default_read_listen")]
     pub read_listen: String,
+    #[serde(default)]
+    pub read_strategy: BalanceStrategy,
     pub primary: NodeConfig,
     #[serde(default)]
     pub replicas: Vec<NodeConfig>,
@@ -34,19 +37,12 @@ impl Config {
     pub fn from_file<P: AsRef<Path>>(path: P) -> Result<Self> {
         let content = fs::read_to_string(path.as_ref())
             .with_context(|| format!("failed to read config file {:?}", path.as_ref()))?;
-        let cfg: Config = toml::from_str(&content).context("failed to parse config.toml")?;
-        Ok(cfg)
+        Ok(toml::from_str(&content).context("failed to parse config.toml")?)
     }
-}
 
-impl Config {
     pub fn validate(&self) -> Result<()> {
-        if self.primary.addr.trim().is_empty() {
-            bail!("primary address cannot be empty");
-        }
-        if self.health_check_interval_ms == 0 {
-            bail!("health_check_interval_ms must be > 0");
-        }
+        if self.primary.addr.trim().is_empty() { bail!("primary address cannot be empty"); }
+        if self.health_check_interval_ms == 0 { bail!("health_check_interval_ms must be > 0"); }
         Ok(())
     }
 }
