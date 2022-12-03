@@ -63,3 +63,39 @@ impl ReadBalancer {
         Some((chosen.clone(), guard))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{Config, NodeConfig};
+
+    fn sample_state() -> ClusterState {
+        let cfg = Config {
+            write_listen: "127.0.0.1:5432".into(),
+            read_listen: "127.0.0.1:5433".into(),
+            read_strategy: BalanceStrategy::LeastConnections,
+            primary: NodeConfig { name: "primary".into(), addr: "127.0.0.1:15432".into() },
+            replicas: vec![
+                NodeConfig { name: "rep-1".into(), addr: "127.0.0.1:15433".into() },
+                NodeConfig { name: "rep-2".into(), addr: "127.0.0.1:15434".into() },
+            ],
+            max_lag_ms: 500,
+            health_check_interval_ms: 1000,
+            health_check_dsn: "postgres://postgres@localhost/postgres".into(),
+        };
+        ClusterState::from_config(&cfg)
+    }
+
+    #[test]
+    fn least_connections_picks_idle_replica_and_releases_on_drop() {
+        let state = sample_state();
+        let bal = ReadBalancer::new(BalanceStrategy::LeastConnections);
+        let (first, g1) = bal.acquire(&state).unwrap();
+        assert_eq!(first.name, "rep-1");
+        let (second, _g2) = bal.acquire(&state).unwrap();
+        assert_eq!(second.name, "rep-2");
+        drop(g1);
+        let (third, _g3) = bal.acquire(&state).unwrap();
+        assert_eq!(third.name, "rep-1");
+    }
+}
