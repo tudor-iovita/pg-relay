@@ -3,6 +3,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use tokio::io::copy_bidirectional;
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{watch, Semaphore};
 use tracing::{debug, error, info, warn};
 use crate::balancer::ReadBalancer;
 use crate::state::SharedClusterState;
@@ -15,6 +16,8 @@ pub async fn run_listener(
     role: RouteRole,
     state: SharedClusterState,
     balancer: Arc<ReadBalancer>,
+    conn_limit: Arc<Semaphore>,
+    mut shutdown_rx: watch::Receiver<bool>,
 ) -> Result<()> {
     let listener = TcpListener::bind(&listen_addr)
         .await
@@ -22,18 +25,39 @@ pub async fn run_listener(
     info!(addr = %listen_addr, ?role, "listening for postgres connections");
 
     loop {
-        let (client, peer) = match listener.accept().await {
+        let accept_res = tokio::select! {
+            res = listener.accept() => res,
+            _ = shutdown_rx.changed() => {
+                info!(?role, "stopping listener on shutdown signal");
+                break;
+            }
+        };
+
+        let (client, peer) = match accept_res {
             Ok(conn) => conn,
             Err(err) => { error!(?err, ?role, "accept failed"); continue; }
         };
+
+        let permit = match conn_limit.clone().try_acquire_owned() {
+            Ok(p) => p,
+            Err(_) => {
+                warn!(?peer, ?role, "max concurrent connections reached, dropping client");
+                drop(client);
+                continue;
+            }
+        };
+
         let st = state.clone();
         let bal = balancer.clone();
         tokio::spawn(async move {
+            let _permit = permit;
             if let Err(err) = handle_client(client, peer, role, st, bal).await {
                 debug!(?peer, ?role, ?err, "connection closed with error");
             }
         });
     }
+
+    Ok(())
 }
 
 async fn handle_client(
