@@ -12,6 +12,8 @@ pub struct Config {
     pub read_listen: String,
     #[serde(default)]
     pub read_strategy: BalanceStrategy,
+    #[serde(default = "default_max_connections")]
+    pub max_connections: usize,
     pub primary: NodeConfig,
     #[serde(default)]
     pub replicas: Vec<NodeConfig>,
@@ -30,6 +32,7 @@ pub struct NodeConfig {
 
 fn default_write_listen() -> String { "0.0.0.0:5432".to_string() }
 fn default_read_listen() -> String { "0.0.0.0:5433".to_string() }
+fn default_max_connections() -> usize { 1024 }
 fn default_max_lag_ms() -> u64 { 500 }
 fn default_health_interval_ms() -> u64 { 1000 }
 
@@ -42,6 +45,7 @@ impl Config {
 
     pub fn validate(&self) -> Result<()> {
         if self.primary.addr.trim().is_empty() { bail!("primary address cannot be empty"); }
+        if self.max_connections == 0 { bail!("max_connections must be > 0"); }
         if self.health_check_interval_ms == 0 { bail!("health_check_interval_ms must be > 0"); }
         Ok(())
     }
