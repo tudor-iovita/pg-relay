@@ -6,6 +6,8 @@ mod state;
 use std::env;
 use std::sync::Arc;
 use anyhow::Result;
+use tokio::signal;
+use tokio::sync::{watch, Semaphore};
 use tracing::info;
 use crate::balancer::ReadBalancer;
 use crate::config::Config;
@@ -21,10 +23,43 @@ async fn main() -> Result<()> {
 
     let state = ClusterState::from_config(&cfg).into_shared();
     let balancer = Arc::new(ReadBalancer::new(cfg.read_strategy));
-    info!(primary = %cfg.primary.addr, replicas = cfg.replicas.len(), strategy = ?cfg.read_strategy, "starting pg-relay");
+    let conn_limit = Arc::new(Semaphore::new(cfg.max_connections));
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
-    let write_task = run_listener(cfg.write_listen.clone(), RouteRole::Write, state.clone(), balancer.clone());
-    let read_task = run_listener(cfg.read_listen.clone(), RouteRole::Read, state, balancer);
-    tokio::try_join!(write_task, read_task)?;
+    info!(
+        primary = %cfg.primary.addr,
+        replicas = cfg.replicas.len(),
+        max_connections = cfg.max_connections,
+        "starting pg-relay"
+    );
+
+    let mut write_handle = tokio::spawn(run_listener(
+        cfg.write_listen.clone(),
+        RouteRole::Write,
+        state.clone(),
+        balancer.clone(),
+        conn_limit.clone(),
+        shutdown_rx.clone(),
+    ));
+    let mut read_handle = tokio::spawn(run_listener(
+        cfg.read_listen.clone(),
+        RouteRole::Read,
+        state,
+        balancer,
+        conn_limit,
+        shutdown_rx,
+    ));
+
+    tokio::select! {
+        _ = signal::ctrl_c() => {
+            info!("received ctrl-c, shutting down listeners");
+            let _ = shutdown_tx.send(true);
+        }
+        res = &mut write_handle => { res??; }
+        res = &mut read_handle => { res??; }
+    }
+
+    let _ = tokio::join!(write_handle, read_handle);
+    info!("pg-relay shutdown complete");
     Ok(())
 }
