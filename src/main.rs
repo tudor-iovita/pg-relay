@@ -1,5 +1,6 @@
 mod balancer;
 mod config;
+mod health;
 mod proxy;
 mod state;
 
@@ -11,6 +12,7 @@ use tokio::sync::{watch, Semaphore};
 use tracing::info;
 use crate::balancer::ReadBalancer;
 use crate::config::Config;
+use crate::health::run_health_checker;
 use crate::proxy::{run_listener, RouteRole};
 use crate::state::ClusterState;
 
@@ -32,6 +34,8 @@ async fn main() -> Result<()> {
         max_connections = cfg.max_connections,
         "starting pg-relay"
     );
+
+    let health_handle = tokio::spawn(run_health_checker(cfg.clone(), state.clone()));
 
     let mut write_handle = tokio::spawn(run_listener(
         cfg.write_listen.clone(),
@@ -59,6 +63,7 @@ async fn main() -> Result<()> {
         res = &mut read_handle => { res??; }
     }
 
+    health_handle.abort();
     let _ = tokio::join!(write_handle, read_handle);
     info!("pg-relay shutdown complete");
     Ok(())
