@@ -18,7 +18,9 @@ pub struct NodeState {
     pub addr: String,
     pub status: NodeStatus,
     pub lag_ms: Option<u64>,
+    pub lag_bytes: Option<i64>,
     pub replay_lsn: Option<u64>,
+    pub consecutive_failures: u32,
 }
 
 impl From<&NodeConfig> for NodeState {
@@ -28,7 +30,9 @@ impl From<&NodeConfig> for NodeState {
             addr: cfg.addr.clone(),
             status: NodeStatus::Healthy,
             lag_ms: Some(0),
+            lag_bytes: Some(0),
             replay_lsn: None,
+            consecutive_failures: 0,
         }
     }
 }
