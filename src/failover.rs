@@ -101,3 +101,51 @@ pub async fn maybe_failover(base_dsn: &str, state: &SharedClusterState) {
         swap_promoted_primary(&mut guard, &candidate.name);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::balancer::BalanceStrategy;
+    use crate::config::{Config, NodeConfig};
+    use crate::health::parse_lsn;
+
+    fn test_state() -> ClusterState {
+        let cfg = Config {
+            write_listen: "127.0.0.1:5432".into(),
+            read_listen: "127.0.0.1:5433".into(),
+            read_strategy: BalanceStrategy::RoundRobin,
+            max_connections: 100,
+            primary: NodeConfig { name: "primary".into(), addr: "127.0.0.1:15432".into() },
+            replicas: vec![
+                NodeConfig { name: "rep-1".into(), addr: "127.0.0.1:15433".into() },
+                NodeConfig { name: "rep-2".into(), addr: "127.0.0.1:15434".into() },
+            ],
+            max_lag_ms: 500,
+            health_check_interval_ms: 1000,
+            health_check_dsn: "postgres://postgres@localhost/postgres".into(),
+        };
+        ClusterState::from_config(&cfg)
+    }
+
+    #[test]
+    fn picks_healthy_replica_with_highest_replay_lsn() {
+        let mut state = test_state();
+        state.replicas[0].replay_lsn = parse_lsn("0/3000100");
+        state.replicas[1].replay_lsn = parse_lsn("0/3000580");
+
+        let candidate = select_promotion_candidate(&state).unwrap();
+        assert_eq!(candidate.name, "rep-2");
+    }
+
+    #[test]
+    fn swaps_primary_and_removes_from_replicas() {
+        let mut state = test_state();
+        state.primary.status = NodeStatus::Down;
+        swap_promoted_primary(&mut state, "rep-2");
+
+        assert_eq!(state.primary.name, "rep-2");
+        assert_eq!(state.primary.status, NodeStatus::Healthy);
+        assert_eq!(state.replicas.len(), 1);
+        assert_eq!(state.replicas[0].name, "rep-1");
+    }
+}
