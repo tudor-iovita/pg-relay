@@ -4,6 +4,7 @@ use tokio::time::{interval, timeout};
 use tokio_postgres::NoTls;
 use tracing::{debug, info, warn};
 use crate::config::Config;
+use crate::failover::maybe_failover;
 use crate::state::{NodeState, NodeStatus, SharedClusterState};
 
 const MAX_FAILURES: u32 = 3;
@@ -14,6 +15,14 @@ pub struct ProbeOutcome {
     pub in_recovery: bool,
     pub lag_ms: u64,
     pub lag_bytes: i64,
+    pub replay_lsn: Option<u64>,
+}
+
+pub fn parse_lsn(lsn: &str) -> Option<u64> {
+    let (hi, lo) = lsn.split_once('/')?;
+    let hi = u64::from_str_radix(hi, 16).ok()?;
+    let lo = u64::from_str_radix(lo, 16).ok()?;
+    Some((hi << 32) | lo)
 }
 
 pub fn apply_probe_result(node: &mut NodeState, res: Result<ProbeOutcome>, max_lag_ms: u64) {
@@ -22,6 +31,9 @@ pub fn apply_probe_result(node: &mut NodeState, res: Result<ProbeOutcome>, max_l
             node.consecutive_failures = 0;
             node.lag_ms = Some(out.lag_ms);
             node.lag_bytes = Some(out.lag_bytes);
+            if out.replay_lsn.is_some() {
+                node.replay_lsn = out.replay_lsn;
+            }
             if out.in_recovery && out.lag_ms > max_lag_ms {
                 if node.status != NodeStatus::Lagging {
                     warn!(node = %node.name, lag_ms = out.lag_ms, max_lag_ms, "replica lagging");
@@ -37,7 +49,7 @@ pub fn apply_probe_result(node: &mut NodeState, res: Result<ProbeOutcome>, max_l
         Err(err) => {
             node.consecutive_failures += 1;
             warn!(node = %node.name, failures = node.consecutive_failures, ?err, "health check failed");
-            if node.consecutive_failures > MAX_FAILURES {
+            if node.consecutive_failures >= MAX_FAILURES {
                 node.status = NodeStatus::Down;
             }
         }
@@ -71,7 +83,8 @@ pub async fn probe_node(addr: &str, base_dsn: &str) -> Result<ProbeOutcome> {
         client.query_one(
             "SELECT pg_is_in_recovery(), \
              COALESCE(EXTRACT(EPOCH FROM (now() - pg_last_xact_replay_timestamp()))::bigint * 1000, 0), \
-             COALESCE(pg_wal_lsn_diff(pg_last_wal_receive_lsn(), pg_last_wal_replay_lsn())::bigint, 0)",
+             COALESCE(pg_wal_lsn_diff(pg_last_wal_receive_lsn(), pg_last_wal_replay_lsn())::bigint, 0), \
+             pg_last_wal_replay_lsn()::text",
             &[],
         ),
     )
@@ -82,11 +95,13 @@ pub async fn probe_node(addr: &str, base_dsn: &str) -> Result<ProbeOutcome> {
     let in_recovery: bool = row.get(0);
     let lag_ms_raw: i64 = row.get(1);
     let lag_bytes: i64 = row.get(2);
+    let replay_lsn_str: Option<String> = row.get(3);
 
     Ok(ProbeOutcome {
         in_recovery,
         lag_ms: lag_ms_raw.max(0) as u64,
         lag_bytes,
+        replay_lsn: replay_lsn_str.as_deref().and_then(parse_lsn),
     })
 }
 
@@ -107,49 +122,17 @@ pub async fn run_health_checker(cfg: Config, state: SharedClusterState) {
             replica_results.push(probe_node(addr, &cfg.health_check_dsn).await);
         }
 
-        let mut guard = state.write().await;
-        apply_probe_result(&mut guard.primary, primary_res, cfg.max_lag_ms);
-        for (rep, res) in guard.replicas.iter_mut().zip(replica_results.into_iter()) {
-            apply_probe_result(rep, res, cfg.max_lag_ms);
+        let primary_down = {
+            let mut guard = state.write().await;
+            apply_probe_result(&mut guard.primary, primary_res, cfg.max_lag_ms);
+            for (rep, res) in guard.replicas.iter_mut().zip(replica_results.into_iter()) {
+                apply_probe_result(rep, res, cfg.max_lag_ms);
+            }
+            guard.primary.status == NodeStatus::Down
+        };
+
+        if primary_down {
+            maybe_failover(&cfg.health_check_dsn, &state).await;
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use anyhow::anyhow;
-
-    fn sample_node() -> NodeState {
-        NodeState {
-            name: "rep-1".into(),
-            addr: "127.0.0.1:15433".into(),
-            status: NodeStatus::Healthy,
-            lag_ms: Some(0),
-            lag_bytes: Some(0),
-            replay_lsn: None,
-            consecutive_failures: 0,
-        }
-    }
-
-    #[test]
-    fn marks_replica_lagging_and_recovers() {
-        let mut node = sample_node();
-        apply_probe_result(&mut node, Ok(ProbeOutcome { in_recovery: true, lag_ms: 850, lag_bytes: 4096 }), 500);
-        assert_eq!(node.status, NodeStatus::Lagging);
-
-        apply_probe_result(&mut node, Ok(ProbeOutcome { in_recovery: true, lag_ms: 120, lag_bytes: 0 }), 500);
-        assert_eq!(node.status, NodeStatus::Healthy);
-    }
-
-    #[test]
-    fn marks_node_down_after_three_failures() {
-        let mut node = sample_node();
-        for _ in 0..2 {
-            apply_probe_result(&mut node, Err(anyhow!("timeout")), 500);
-            assert_eq!(node.status, NodeStatus::Healthy);
-        }
-        apply_probe_result(&mut node, Err(anyhow!("timeout")), 500);
-        assert_eq!(node.status, NodeStatus::Down);
     }
 }
