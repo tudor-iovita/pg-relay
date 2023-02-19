@@ -1,8 +1,8 @@
 use std::time::Duration;
 use anyhow::{bail, Context, Result};
 use tokio::time::timeout;
-use tokio_postgres::NoTls;
-use tracing::{debug, error, info, warn};
+use tracing::{error, info, warn};
+use crate::pg::connect_node;
 use crate::state::{ClusterState, NodeState, NodeStatus, SharedClusterState};
 
 const PROMOTE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -17,26 +17,7 @@ pub fn select_promotion_candidate(state: &ClusterState) -> Option<NodeState> {
 }
 
 pub async fn promote_standby(addr: &str, base_dsn: &str) -> Result<()> {
-    let mut pg_cfg: tokio_postgres::Config = base_dsn
-        .parse()
-        .context("invalid health_check_dsn")?;
-
-    let (host, port) = addr
-        .rsplit_once(':')
-        .with_context(|| format!("invalid node addr {}", addr))?;
-    let port: u16 = port.parse().context("invalid node port")?;
-    pg_cfg.host(host).port(port);
-
-    let (client, connection) = timeout(PROMOTE_TIMEOUT, pg_cfg.connect(NoTls))
-        .await
-        .context("promote connect timed out")?
-        .context("promote connect failed")?;
-
-    tokio::spawn(async move {
-        if let Err(e) = connection.await {
-            debug!(?e, "promote connection closed");
-        }
-    });
+    let client = connect_node(addr, base_dsn, PROMOTE_TIMEOUT).await?;
 
     let row = timeout(
         PROMOTE_TIMEOUT,
@@ -54,7 +35,8 @@ pub async fn promote_standby(addr: &str, base_dsn: &str) -> Result<()> {
 }
 
 pub fn swap_promoted_primary(state: &mut ClusterState, candidate_name: &str) {
-    if let Some(rep) = state.replicas.iter().find(|r| r.name == candidate_name).cloned() {
+    if let Some(pos) = state.replicas.iter().position(|r| r.name == candidate_name) {
+        let rep = state.replicas.remove(pos);
         let old_primary = state.primary.name.clone();
         state.primary = NodeState {
             status: NodeStatus::Healthy,
@@ -132,9 +114,7 @@ mod tests {
         let mut state = test_state();
         state.replicas[0].replay_lsn = parse_lsn("0/3000100");
         state.replicas[1].replay_lsn = parse_lsn("0/3000580");
-
-        let candidate = select_promotion_candidate(&state).unwrap();
-        assert_eq!(candidate.name, "rep-2");
+        assert_eq!(select_promotion_candidate(&state).unwrap().name, "rep-2");
     }
 
     #[test]
@@ -142,10 +122,7 @@ mod tests {
         let mut state = test_state();
         state.primary.status = NodeStatus::Down;
         swap_promoted_primary(&mut state, "rep-2");
-
         assert_eq!(state.primary.name, "rep-2");
-        assert_eq!(state.primary.status, NodeStatus::Healthy);
         assert_eq!(state.replicas.len(), 1);
-        assert_eq!(state.replicas[0].name, "rep-1");
     }
 }

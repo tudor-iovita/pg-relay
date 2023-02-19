@@ -5,6 +5,7 @@ use tokio_postgres::NoTls;
 use tracing::{debug, info, warn};
 use crate::config::Config;
 use crate::failover::maybe_failover;
+use crate::pg::connect_node;
 use crate::state::{NodeState, NodeStatus, SharedClusterState};
 
 const MAX_FAILURES: u32 = 3;
@@ -57,26 +58,7 @@ pub fn apply_probe_result(node: &mut NodeState, res: Result<ProbeOutcome>, max_l
 }
 
 pub async fn probe_node(addr: &str, base_dsn: &str) -> Result<ProbeOutcome> {
-    let mut pg_cfg: tokio_postgres::Config = base_dsn
-        .parse()
-        .context("invalid health_check_dsn")?;
-
-    let (host, port) = addr
-        .rsplit_once(':')
-        .with_context(|| format!("invalid node addr {}", addr))?;
-    let port: u16 = port.parse().context("invalid node port")?;
-    pg_cfg.host(host).port(port);
-
-    let (client, connection) = timeout(PROBE_TIMEOUT, pg_cfg.connect(NoTls))
-        .await
-        .context("health check connect timed out")?
-        .context("health check connect failed")?;
-
-    tokio::spawn(async move {
-        if let Err(e) = connection.await {
-            debug!(?e, "health check connection closed");
-        }
-    });
+    let client = connect_node(addr, base_dsn, PROBE_TIMEOUT).await?;
 
     let row = timeout(
         PROBE_TIMEOUT,
