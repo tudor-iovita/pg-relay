@@ -1,7 +1,9 @@
 mod balancer;
 mod config;
+mod error;
 mod failover;
 mod health;
+mod pg;
 mod proxy;
 mod state;
 
