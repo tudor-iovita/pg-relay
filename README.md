@@ -33,3 +33,20 @@ Built this to avoid setting up Patroni or pgpool when you just want basic read/w
 - `max_lag_ms`: max allowed replication lag before a replica is quarantined
 - `health_check_interval_ms`: how often nodes are polled
 - `health_check_dsn`: Postgres connection string used by the health checker
+
+## Testing failover locally
+
+Connect `psql` through the write and read ports:
+
+    psql postgres://postgres:postgres@127.0.0.1:5432/appdb
+    psql postgres://postgres:postgres@127.0.0.1:5433/appdb
+
+To simulate primary failure, stop the primary container and watch the logs promote the most up-to-date replica:
+
+    docker stop pg-relay-primary
+
+## Caveats / TODO
+
+- Raw TCP proxy only (no query parsing or connection pooling yet)
+- Old primary is not automatically re-attached as a replica after failover
+- Need to add basic metrics / status endpoint
