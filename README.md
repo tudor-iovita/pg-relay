@@ -1,8 +1,10 @@
+> **Warning:** This repository is archived and no longer maintained. It targets older Rust (1.65) and Tokio (1.21) versions and has known limitations—do not use it in production.
+
 # pg-relay
 
-Small Postgres read/write TCP proxy and automatic failover router written in Rust (1.65 / Tokio).
+Postgres read/write TCP proxy and automatic failover router written in Rust (1.65 / Tokio).
 
-Built this to avoid setting up Patroni or pgpool when you just want basic read/write splitting and automatic standby promotion on a small primary + replica setup.
+Made this to avoid setting up Patroni or pgpool when you just want basic read/write splitting and automatic standby promotion on a small primary + replica setup.
 
 ## How it works
 
